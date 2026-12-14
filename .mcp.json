@@ -3,7 +3,7 @@
     "comfyui": {
       "type": "stdio",
       "command": "node",
-      "args": ["/Users/CONWARD/dev/comfyui-mcp/dist/index.js"],
+      "args": ["/Users/conner/dev/comfyui-mcp/dist/index.js"],
       "env": {
         "COMFYUI_URL": "http://localhost:8000"
       }
