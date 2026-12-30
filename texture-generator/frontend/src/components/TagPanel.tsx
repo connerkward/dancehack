@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, lazy, Suspense } from 'react';
 import type { Tag } from '../types';
+import { depthSlider, isOldMaterial, newMaterialRelief, planeNormalStrength, planeRelief } from '../utils/relief';
 
 const DisplacementPreview = lazy(() => import('./DisplacementPreview'));
 
@@ -57,7 +58,6 @@ export default function TagPanel({
   const [status, setStatus] = useState<Record<string, GenStatus>>({});
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [preview, setPreview] = useState<{ tagId: string; url: string; label: string; displacementUrl?: string | null; normalUrl?: string | null; roughnessUrl?: string | null } | null>(null);
-  const [dispScale, setDispScale] = useState(0.5);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [editPrompt, setEditPrompt] = useState('');
@@ -330,7 +330,7 @@ export default function TagPanel({
 
         onTagsChange((prev) =>
           prev.map((t) =>
-            t.id === tag.id ? { ...t, textureUrl, displacementUrl, normalUrl, roughnessUrl } : t
+            t.id === tag.id ? { ...t, textureUrl, displacementUrl, normalUrl, roughnessUrl, ...newMaterialRelief(t) } : t
           )
         );
         setTagStatus(tag.id, { phase: 'done', message: 'Done' });
@@ -357,6 +357,9 @@ export default function TagPanel({
     },
     [onTagsChange]
   );
+
+  const previewTag: Partial<Tag> = tags.find((t) => t.id === preview?.tagId) ?? {};
+  const depth = depthSlider(previewTag);
 
   return (
     <div className="tag-panel">
@@ -439,7 +442,7 @@ export default function TagPanel({
                 backgroundColor: tag.textureUrl ? undefined : tag.color,
                 '--progress': progress[tag.id] ?? 0,
               } as React.CSSProperties}
-              onClick={() => { if (tag.textureUrl) { setPreview({ tagId: tag.id, url: tag.textureUrl, label: tag.label, displacementUrl: tag.displacementUrl, normalUrl: tag.normalUrl, roughnessUrl: tag.roughnessUrl }); setDispScale(tag.displacementScale ?? 0.5); } }}
+              onClick={() => { if (tag.textureUrl) { setPreview({ tagId: tag.id, url: tag.textureUrl, label: tag.label, displacementUrl: tag.displacementUrl, normalUrl: tag.normalUrl, roughnessUrl: tag.roughnessUrl }); } }}
             />
             {tag.displacementUrl && (
               <div
@@ -565,7 +568,9 @@ export default function TagPanel({
                       displacementUrl={preview.displacementUrl}
                       normalUrl={preview.normalUrl}
                       roughnessUrl={preview.roughnessUrl}
-                      displacementScale={dispScale}
+                      relief={planeRelief(previewTag, 2)}
+                      normalStrength={planeNormalStrength(previewTag)}
+                      filtered={!isOldMaterial(previewTag)}
                     />
                   </Suspense>
                 </div>
@@ -580,12 +585,12 @@ export default function TagPanel({
                 className="texture-preview-slider"
                 type="range"
                 min={0}
-                max={1}
-                step={0.01}
-                value={dispScale}
-                onChange={(e) => { const v = parseFloat(e.target.value); setDispScale(v); if (preview) updateTag(preview.tagId, { displacementScale: v }); }}
+                max={depth.max}
+                step={depth.step}
+                value={depth.value}
+                onChange={(e) => updateTag(preview.tagId, depth.set(parseFloat(e.target.value)))}
               />
-              <span className="texture-preview-slider-value">{dispScale.toFixed(2)}</span>
+              <span className="texture-preview-slider-value">{depth.label}</span>
             </div>
           )}
         </div>

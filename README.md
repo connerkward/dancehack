@@ -115,6 +115,8 @@ Each endpoint takes the texture as `image` and returns a PNG:
 
 They come from a material model, not from the brightness of the texture. A model can still be wrong: dark brush marks on a plain plate came back as grooves in a test with PATINA. On line patterns the seam cut can leave a broken line. The browser shows the height with 8 bit; the 16 bit are in the file.
 
+On the tube, a new material stands out by 5.5 % of the circumference, about the relief of real bark or crust at that size. The Depth slider changes only this; the normal map keeps its strength. Materials saved before this setting existed keep their old depth and look until they are generated again.
+
 Hand work on single materials (tints, leaf cushions, set roughness values) is not part of the generator.
 
 ### Tests
@@ -123,6 +125,9 @@ Hand work on single materials (tints, leaf cushions, set roughness values) is no
 cd texture-generator/generator
 pip install pytest httpx
 python -m pytest tests                 # no model, no network
+
+cd ../frontend
+npm test                               # Node 22.18 or newer
 ```
 
 ## Licences

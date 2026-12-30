@@ -36,7 +36,8 @@ export interface Tag {
   displacementUrl?: string | null;
   normalUrl?: string | null;
   roughnessUrl?: string | null;
-  displacementScale?: number;
+  reliefDepth?: number;       // share of the tube circumference, see utils/relief.ts
+  displacementScale?: number; // materials made before reliefDepth: scene units
   referenceImageUrl?: string | null;
   ipAdapterScale?: number;
 }

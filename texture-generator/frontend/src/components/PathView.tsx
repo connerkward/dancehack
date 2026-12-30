@@ -6,6 +6,8 @@ import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { USDZExporter } from 'three/examples/jsm/exporters/USDZExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import type { Path, Segment, Keyframe, Tag } from '../types';
+import { isOldMaterial, tubeNormalStrength, tubeRelief } from '../utils/relief';
+import { filterNormals } from '../utils/filterNormals';
 
 const TUBE_SEGS = 400;
 const RAD_SEGS = 64;
@@ -261,8 +263,7 @@ function PathTube({
       // CPU displacement: look up pixel data for this tag
       const texEntry = tagId ? tagTextures.get(tagId) : undefined;
       const dispPixels = texEntry?.dispPixels ?? null;
-      const tagDispScale = tagEntry?.displacementScale ?? 0.5;
-      const dispScale = dispPixels ? fade * tagDispScale * maxDisplacement : 0;
+      const dispScale = dispPixels && tagEntry ? fade * tubeRelief(tagEntry, r, maxDisplacement) : 0;
 
       for (let j = 0; j <= RAD_SEGS; j++) {
         const a = (j / RAD_SEGS) * Math.PI * 2;
@@ -365,7 +366,7 @@ function PathTube({
         if (!matKeyToIndex.has(matKey)) {
           matKeyToIndex.set(matKey, mats.length);
           const tagEntry2 = tagId ? tagById.get(tagId) : undefined;
-          const tagDispScale2 = tagEntry2?.displacementScale ?? 0.5;
+          const strength = tubeNormalStrength(tagEntry2 ?? {}, maxDisplacement);
           const mat = new THREE.MeshStandardMaterial({
             map: texEntry.map ?? undefined,
             metalness: 0.35,
@@ -374,7 +375,8 @@ function PathTube({
           });
           if (texEntry.normalMap) {
             mat.normalMap = texEntry.normalMap;
-            mat.normalScale = new THREE.Vector2(tagDispScale2 * maxDisplacement * 2, tagDispScale2 * maxDisplacement * 2);
+            mat.normalScale = new THREE.Vector2(strength, strength);
+            if (!isOldMaterial(tagEntry2 ?? {})) mat.onBeforeCompile = filterNormals;
           }
           mats.push(mat);
         }

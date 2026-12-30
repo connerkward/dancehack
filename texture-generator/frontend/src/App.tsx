@@ -148,7 +148,7 @@ export default function App() {
           prev.map((t) => {
             const restored = saved.tags.find((s) => s.id === t.id);
             return restored
-              ? { ...t, textureUrl: restored.textureUrl, displacementUrl: restored.displacementUrl, normalUrl: restored.normalUrl, referenceImageUrl: restored.referenceImageUrl }
+              ? { ...t, textureUrl: restored.textureUrl, displacementUrl: restored.displacementUrl, normalUrl: restored.normalUrl, roughnessUrl: restored.roughnessUrl, referenceImageUrl: restored.referenceImageUrl }
               : t;
           })
         );

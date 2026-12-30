@@ -2,19 +2,26 @@ import { useMemo, useRef } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
+import { filterNormals } from '../utils/filterNormals';
+
+const PLANE_WIDTH = 2;
 
 function DisplacedPlane({
   textureUrl,
   displacementUrl,
   normalUrl,
   roughnessUrl,
-  displacementScale,
+  relief,
+  normalStrength,
+  filtered,
 }: {
   textureUrl: string;
   displacementUrl: string;
   normalUrl?: string | null;
   roughnessUrl?: string | null;
-  displacementScale: number;
+  relief: number;
+  normalStrength: number;
+  filtered: boolean;
 }) {
   const meshRef = useRef<THREE.Mesh>(null);
 
@@ -53,14 +60,16 @@ function DisplacedPlane({
 
   return (
     <mesh ref={meshRef} rotation={[-Math.PI / 2, 0, 0]}>
-      <planeGeometry args={[2, 2, 128, 128]} />
+      <planeGeometry args={[PLANE_WIDTH, PLANE_WIDTH, 128, 128]} />
       <meshStandardMaterial
+        key={String(filtered)}
         map={colorMap}
         displacementMap={dispMap}
-        displacementScale={displacementScale * 2}
-        displacementBias={-displacementScale}
+        displacementScale={relief}
+        displacementBias={-relief / 2}
         normalMap={normalMap ?? undefined}
-        normalScale={new THREE.Vector2(displacementScale * 3, displacementScale * 3)}
+        normalScale={new THREE.Vector2(normalStrength, normalStrength)}
+        {...(filtered ? { onBeforeCompile: filterNormals } : {})}
         metalness={0.2}
         roughnessMap={roughnessMap ?? undefined}
         roughness={roughnessMap ? 1 : 0.6}
@@ -74,13 +83,17 @@ export default function DisplacementPreview({
   displacementUrl,
   normalUrl,
   roughnessUrl,
-  displacementScale,
+  relief,
+  normalStrength,
+  filtered,
 }: {
   textureUrl: string;
   displacementUrl: string;
   normalUrl?: string | null;
   roughnessUrl?: string | null;
-  displacementScale: number;
+  relief: number;
+  normalStrength: number;
+  filtered: boolean;
 }) {
   return (
     <Canvas camera={{ position: [0, 2.5, 1], fov: 45 }}>
@@ -92,7 +105,9 @@ export default function DisplacementPreview({
         displacementUrl={displacementUrl}
         normalUrl={normalUrl}
         roughnessUrl={roughnessUrl}
-        displacementScale={displacementScale}
+        relief={relief}
+        normalStrength={normalStrength}
+        filtered={filtered}
       />
       <OrbitControls makeDefault enablePan={false} />
     </Canvas>
