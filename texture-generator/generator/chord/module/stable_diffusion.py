@@ -49,7 +49,8 @@ class StableDiffusion(Base):
         elif str(self.sd_version) == "2.1":
             # model_key = "stabilityai/stable-diffusion-2-1"
             # StabilityAI deleted the original 2.1 model from HF, use a community version
-            model_key = "RedbeardNZ/stable-diffusion-2-1-base"
+            # Changed from RedbeardNZ/stable-diffusion-2-1-base, which now answers 401
+            model_key = "sd2-community/stable-diffusion-2-1-base"
         else:
             raise ValueError(
                 f"Stable-diffusion version {self.sd_version} not supported."
