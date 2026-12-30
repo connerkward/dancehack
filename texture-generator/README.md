@@ -1,6 +1,6 @@
 # Texture generator
 
-3D path viewer and NLE-style timeline for annotating dancer sensor paths with semantic tags and keyframed texture fade. Texture generation (tileable, from text prompt + IP-Adapter) will be provided by the local Python service in `generator/`.
+3D path viewer and NLE-style timeline for annotating dancer sensor paths with semantic tags and keyframed texture fade. Textures and their maps come from the Python service in `generator/`.
 
 ## Frontend
 
@@ -24,7 +24,7 @@ Open the URL shown (e.g. http://localhost:5173).
 
 ## Generator (Python)
 
-Planned: FastAPI service with `POST /generate` (text prompt + IP-Adapter image → tileable texture). Not implemented yet.
+FastAPI service on port 8100: a tileable texture from a text prompt and an optional reference image, and its height, normal and roughness maps. Two backends: local (SDXL + CHORD, research only) or fal.ai. Setup, cost and licences: [main README](../README.md#material-backends).
 
 ## Input
 
