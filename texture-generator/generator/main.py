@@ -4,30 +4,37 @@ Texture Generator Service v4.0
 High-quality tileable texture generation using SDXL Base 1.0 (~7GB).
 Seamless tiling via circular padding on all Conv2d layers (torus topology).
 CHORD (Ubisoft La Forge) for PBR material estimation including height maps.
+With FAL_KEY set, pictures and maps come from fal.ai instead (see fal_backend.py).
+MATERIAL_BACKEND=local or fal chooses one of the two; no torch is needed for fal.
 
 Features:
 - Circular padding on both UNet + VAE for guaranteed seamless tiling
 - Material-aware prompt engineering
 - CHORD neural PBR estimation for displacement/height maps
-- Normal map generation endpoint
+- Normal, height (16 bit) and roughness endpoints, all from estimated maps
 - IP-Adapter for reference image support
 """
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
+import os
+import re
 import threading
+from collections import OrderedDict
 
 import numpy as np
-import torch
-import torch.nn as nn
-from diffusers import StableDiffusionXLPipeline, EulerDiscreteScheduler
-from fastapi import FastAPI, Form, UploadFile, File
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile, File
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-from PIL import Image, ImageFilter
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from PIL import Image
+
+import fal_backend
+import materials
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -45,6 +52,37 @@ pipe = None
 device = None
 gen_lock = threading.Lock()
 chord_model = None
+chord_error = None
+
+# ── Material backend ───────────────────────────────────────────────────────
+
+
+def choose_backend(env=os.environ) -> str:
+    """MATERIAL_BACKEND = local (SDXL + CHORD) or fal; unset = fal if there is a FAL_KEY."""
+    wanted = env.get("MATERIAL_BACKEND", "").strip().lower()
+    has_key = bool(env.get("FAL_KEY", "").strip())
+    if wanted not in ("", "local", "fal"):
+        raise ValueError(f"MATERIAL_BACKEND is '{wanted}'; use 'local' or 'fal'")
+    if wanted == "fal" and not has_key:
+        logger.warning(
+            "MATERIAL_BACKEND is 'fal' but FAL_KEY is not set: "
+            "using the local backend (SDXL + CHORD) instead"
+        )
+        return "local"
+    return wanted or ("fal" if has_key else "local")
+
+
+backend = choose_backend()
+
+
+@app.middleware("http")
+async def only_local_pages(request: Request, call_next):
+    """With a paid backend, a web page from elsewhere must not spend the user's money."""
+    origin = request.headers.get("origin")
+    if backend == "fal" and origin:
+        if not re.fullmatch(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?", origin):
+            return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+    return await call_next(request)
 
 # ── Material-aware prompt enhancement ──────────────────────────────────────
 
@@ -125,13 +163,15 @@ def enhance_prompt(prompt: str) -> tuple[str, str]:
 # ── Circular padding for seamless tiling ───────────────────────────────────
 
 
-def patch_conv2d_circular(module: nn.Module) -> int:
+def patch_conv2d_circular(module) -> int:
     """Patch all Conv2d layers to use circular padding for seamless tiling.
 
     Forces the diffusion process to operate on a torus topology,
     guaranteeing that opposite edges of the generated image are continuous.
     Applied to both UNet and VAE for full coverage.
     """
+    import torch.nn as nn
+
     count = 0
     for m in module.modules():
         if isinstance(m, nn.Conv2d) and m.padding != (0, 0):
@@ -146,6 +186,9 @@ def patch_conv2d_circular(module: nn.Module) -> int:
 def load_pipeline():
     """Load SDXL Base 1.0 with circular padding on UNet + VAE."""
     global pipe, device
+
+    import torch
+    from diffusers import StableDiffusionXLPipeline, EulerDiscreteScheduler
 
     if torch.backends.mps.is_available():
         device = torch.device("mps")
@@ -198,7 +241,6 @@ def load_chord():
     """Load CHORD model for PBR material estimation (normal → height maps)."""
     global chord_model
 
-    import os
     from omegaconf import OmegaConf
     from huggingface_hub import hf_hub_download
     from chord import ChordModel
@@ -207,7 +249,7 @@ def load_chord():
     logger.info("Loading CHORD model for PBR estimation...")
     config_path = os.path.join(os.path.dirname(__file__), "config", "chord.yaml")
     config = OmegaConf.load(config_path)
-    chord_model = ChordModel(config)
+    model = ChordModel(config)
 
     ckpt_path = hf_hub_download(
         repo_id="Ubisoft/ubisoft-laforge-chord",
@@ -215,16 +257,28 @@ def load_chord():
     )
     logger.info(f"Loading CHORD weights from: {ckpt_path}")
     state_dict = load_torch_file(ckpt_path)
-    chord_model.load_state_dict(state_dict)
-    chord_model.eval()
-    chord_model.to(device)
+    model.load_state_dict(state_dict)
+    model.eval()
+    model.to(device)
+    # As in Ubisoft's own ComfyUI node, so that the maps tile like the texture
+    patch_conv2d_circular(model)
+    chord_model = model
     logger.info("CHORD model ready")
 
 
 @app.on_event("startup")
 async def startup():
+    global chord_error
+    if backend == "fal":
+        logger.info("Material backend: fal.ai (paid, about $0.18 per 1024 px material)")
+        return
+    logger.info("Material backend: local (SDXL + CHORD)")
     load_pipeline()
-    load_chord()
+    try:
+        load_chord()
+    except Exception as e:
+        chord_error = f"CHORD could not be loaded, so there are no material maps: {e}"
+        logger.error(chord_error)
 
 
 @app.get("/health")
@@ -232,12 +286,24 @@ def health():
     return {
         "status": "ok",
         "version": "4.0.0",
-        "backend": "sdxl-base-1.0",
+        "backend": "fal" if backend == "fal" else "sdxl-base-1.0",
         "device": str(device) if device else "not loaded",
     }
 
 
 # ── Texture generation ─────────────────────────────────────────────────────
+
+
+def generate_fal(prompt, width, height, reference=None, on_step=lambda n: None) -> bytes:
+    """Seamless colour tile as PNG; its maps are kept for the map endpoints."""
+    on_step(0)
+    tile = fal_backend.picture(prompt, width, height, reference)
+    on_step(1)
+    color, maps = fal_backend.estimate(tile)
+    on_step(2)
+    data = materials.png(color)
+    remember_maps(data, maps)
+    return data
 
 
 @app.post("/generate")
@@ -261,6 +327,15 @@ async def generate(
     height = max(512, min(2048, (height // 8) * 8))
     steps = max(10, min(50, steps))
     guidance = max(1.0, min(15.0, guidance))
+
+    if backend == "fal":
+        try:
+            data = await run_in_threadpool(generate_fal, prompt, width, height)
+        except fal_backend.FalError as e:
+            raise HTTPException(502, str(e))
+        return Response(data, media_type="image/png")
+
+    import torch
 
     enhanced_prompt, negative_prompt = enhance_prompt(prompt)
     generator = torch.Generator(device="cpu")
@@ -309,6 +384,9 @@ async def generate_stream(
     Optional IP-Adapter reference image:
       - reference_image: uploaded image file
       - ip_adapter_scale: strength 0-1 (0 = text only, 1 = image only)
+
+    The fal backend has no steps, guidance or strength: it reports two steps (picture,
+    maps) and uses the reference image if its strength is above 0.
     """
     width = max(512, min(2048, (width // 8) * 8))
     height = max(512, min(2048, (height // 8) * 8))
@@ -330,13 +408,31 @@ async def generate_stream(
         except Exception as e:
             logger.warning(f"Failed to read reference image: {e}")
 
-    progress = {"step": 0, "total": steps}
+    progress = {"step": 0, "total": 2 if backend == "fal" else steps}
     image_holder: list = [None]
     error_holder: list = [None]
     done = threading.Event()
+    cancelled = threading.Event()
+
+    def run_fal():
+        def on_step(n):
+            if cancelled.is_set():
+                raise fal_backend.FalError("cancelled")
+            progress["step"] = n
+
+        try:
+            ref = ref_pil if ip_adapter_scale > 0 else None
+            image_holder[0] = generate_fal(prompt, width, height, ref, on_step)
+        except Exception as e:
+            logger.error(f"Generation failed: {e}")
+            error_holder[0] = str(e)
+        finally:
+            done.set()
 
     def run():
         try:
+            import torch
+
             def on_step(p, step_index, timestep, cb_kwargs):
                 progress["step"] = step_index + 1
                 return cb_kwargs
@@ -375,7 +471,7 @@ async def generate_stream(
                 # Reset scale to 0 after generation
                 pipe.set_ip_adapter_scale(0.0)
 
-            image_holder[0] = result.images[0]
+            image_holder[0] = materials.png(result.images[0])
         except Exception as e:
             import traceback
             logger.error(f"Generation failed: {e}\n{traceback.format_exc()}")
@@ -383,16 +479,21 @@ async def generate_stream(
         finally:
             done.set()
 
-    thread = threading.Thread(target=run)
+    thread = threading.Thread(target=run_fal if backend == "fal" else run)
     thread.start()
 
     async def events():
         last_step = -1
-        while not done.is_set():
-            if progress["step"] != last_step:
-                last_step = progress["step"]
-                yield f"event: progress\ndata: {json.dumps(progress)}\n\n"
-            await asyncio.sleep(0.2)
+        try:
+            while not done.is_set():
+                if progress["step"] != last_step:
+                    last_step = progress["step"]
+                    yield f"event: progress\ndata: {json.dumps(progress)}\n\n"
+                await asyncio.sleep(0.2)
+        finally:
+            # Set when the client has gone: do not pay for the maps of a cancelled picture
+            if not done.is_set():
+                cancelled.set()
 
         # Emit final progress
         if progress["step"] != last_step:
@@ -401,9 +502,7 @@ async def generate_stream(
         if error_holder[0]:
             yield f"event: error\ndata: {json.dumps({'message': error_holder[0]})}\n\n"
         else:
-            buf = io.BytesIO()
-            image_holder[0].save(buf, format="PNG")
-            b64 = base64.b64encode(buf.getvalue()).decode()
+            b64 = base64.b64encode(image_holder[0]).decode()
             yield f"event: complete\ndata: {json.dumps({'image': b64})}\n\n"
 
     return StreamingResponse(
@@ -416,147 +515,94 @@ async def generate_stream(
 # ── PBR map generation ─────────────────────────────────────────────────────
 
 
-def _sobel_circular(arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Sobel gradients with circular (wrap-around) boundaries for seamless maps."""
-    h = arr.astype(np.float64)
-    padded = np.pad(h, 1, mode="wrap")
-
-    # Sobel horizontal (dx)
-    dx = (
-        -1 * padded[:-2, :-2]
-        + 1 * padded[:-2, 2:]
-        + -2 * padded[1:-1, :-2]
-        + 2 * padded[1:-1, 2:]
-        + -1 * padded[2:, :-2]
-        + 1 * padded[2:, 2:]
-    ) / 8.0
-
-    # Sobel vertical (dy)
-    dy = (
-        -1 * padded[:-2, :-2]
-        + -2 * padded[:-2, 1:-1]
-        + -1 * padded[:-2, 2:]
-        + 1 * padded[2:, :-2]
-        + 2 * padded[2:, 1:-1]
-        + 1 * padded[2:, 2:]
-    ) / 8.0
-
-    return dx, dy
+# The client asks for the maps of one texture one after the other; estimate them once.
+_maps_cache: OrderedDict[str, materials.Maps] = OrderedDict()
+_maps_lock = threading.Lock()
 
 
-def _luminance(rgb: np.ndarray) -> np.ndarray:
-    """Perceptual luminance from RGB array (float64)."""
-    return 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+def remember_maps(image_bytes: bytes, maps: materials.Maps) -> None:
+    _maps_cache[hashlib.sha256(image_bytes).hexdigest()] = maps
+    while len(_maps_cache) > 4:
+        _maps_cache.popitem(last=False)
 
 
-@app.post("/displacement")
-async def displacement(image: UploadFile = File(...)):
-    """
-    Generate a height/displacement map from a color texture using CHORD.
-
-    Uses Ubisoft's CHORD model to predict a normal map from the texture,
-    then integrates the normal into a height field via FFT Poisson solving
-    with circular extension for seamless tiling.
-    """
-    from torchvision.transforms import v2
+def chord_maps(img: Image.Image) -> materials.Maps:
+    """Normal and roughness from CHORD, height by Ubisoft's integration of the normal."""
+    import torch
     from normal_to_height import normal_to_height
 
-    img = Image.open(io.BytesIO(await image.read())).convert("RGB")
-    orig_w, orig_h = img.size
+    if chord_model is None:
+        raise HTTPException(503, chord_error or "CHORD is not loaded")
 
-    # Convert to tensor [C, H, W] normalized to [0, 1]
-    img_np = np.array(img, dtype=np.float32) / 255.0
-    img_tensor = torch.from_numpy(img_np).permute(2, 0, 1)  # HWC -> CHW
-
-    # Resize to 1024x1024 (CHORD's native resolution)
-    x = v2.Resize(size=(1024, 1024), antialias=True)(img_tensor).unsqueeze(0)
-    x = x.to(device)
-
+    # CHORD's native resolution
+    x = np.asarray(materials.resize_periodic(img, 1024, 1024), dtype=np.float32) / 255
+    x = torch.from_numpy(x).permute(2, 0, 1).unsqueeze(0).to(device)
     logger.info("Running CHORD material estimation...")
     with torch.no_grad():
         output = chord_model(x)
+    encoded = output["normal"].cpu().float()  # [1, 3, 1024, 1024]
+    rough = output["roughness"].cpu().float().reshape(1024, 1024).numpy()
+    height = normal_to_height(encoded, subdivisions=8).numpy().astype(np.float64)
 
-    # Extract normal map and convert to height
-    normal_map = output["normal"]  # [1, 3, 1024, 1024]
-    logger.info("Converting normal map to height via FFT Poisson integration...")
-    height = normal_to_height(normal_map.cpu().float(), subdivisions=8)
+    n = encoded[0].permute(1, 2, 0).numpy().astype(np.float64) * 2 - 1
+    n[..., 1] *= -1  # CHORD's green points down the picture; three.js expects up
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    # The integration always fills 0..1; a flat surface has to stay flat
+    relief = np.ptp(materials.integrate(n)) / (materials.MIN_RELIEF * 1024)
+    height = 0.5 + (height - 0.5) * min(1.0, relief)
 
-    # Resize back to original dimensions
-    height_2d = height.unsqueeze(0).unsqueeze(0)  # [1, 1, H, W]
-    height_resized = torch.nn.functional.interpolate(
-        height_2d,
-        size=(orig_h, orig_w),
-        mode="bicubic",
-        align_corners=False,
-    ).squeeze()
+    def fit(a):
+        im = Image.fromarray(a.astype(np.float32))
+        return np.asarray(materials.resize_periodic(im, *img.size), dtype=np.float64)
 
-    # Normalize to 0-1
-    h_np = height_resized.numpy()
-    h_np = (h_np - h_np.min()) / (h_np.max() - h_np.min() + 1e-9)
+    n = np.stack([fit(n[..., i]) for i in range(3)], -1)
+    n /= np.linalg.norm(n, axis=-1, keepdims=True)
+    return materials.Maps(height=fit(height), normal=n, roughness=fit(rough))
 
-    h_uint8 = (h_np * 255).clip(0, 255).astype(np.uint8)
 
-    result = Image.fromarray(h_uint8, mode="L")
+def maps_of(upload: UploadFile) -> materials.Maps:
+    data = upload.file.read()
+    key = hashlib.sha256(data).hexdigest()
+    with _maps_lock:
+        if key not in _maps_cache:
+            try:
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+            except OSError:
+                raise HTTPException(400, "not a readable image")
+            try:
+                maps = fal_backend.estimate(img)[1] if backend == "fal" else chord_maps(img)
+            except fal_backend.FalError as e:
+                raise HTTPException(502, str(e))
+            remember_maps(data, maps)
+        return _maps_cache[key]
 
-    buf = io.BytesIO()
-    result.save(buf, format="PNG")
-    buf.seek(0)
-    logger.info("Displacement map generated via CHORD")
-    return StreamingResponse(buf, media_type="image/png")
+
+@app.post("/displacement")
+def displacement(image: UploadFile = File(...)):
+    """Height of a color texture as a 16-bit gray PNG: white = out, middle gray = no offset."""
+    return Response(materials.png_gray16(maps_of(image).height), media_type="image/png")
 
 
 @app.post("/normal")
-async def normal_map(
-    image: UploadFile = File(...),
-    strength: float = Form(2.0),
-):
+def normal_map(image: UploadFile = File(...), strength: float = Form(1.0)):
     """
-    Generate a tangent-space normal map from a color texture.
+    Tangent-space normal map (OpenGL, +Y up) of a color texture.
 
-    Uses Sobel gradients with circular boundary conditions so the
-    resulting normal map is itself seamlessly tileable.
-
-    - **strength**: Normal intensity (default 2.0, range 0.5-10)
+    - **strength**: factor on the slopes (default 1.0 = as estimated, range 0.1-10)
     """
-    strength = max(0.5, min(10.0, strength))
+    strength = max(0.1, min(10.0, strength))
+    n = materials.scale_slopes(maps_of(image).normal, strength)
+    return Response(materials.png_normal(n), media_type="image/png")
 
-    img = Image.open(io.BytesIO(await image.read())).convert("RGB")
-    arr = np.array(img, dtype=np.float64)
 
-    gray = _luminance(arr) / 255.0
-
-    dx, dy = _sobel_circular(gray)
-    dx *= strength
-    dy *= strength
-
-    # Tangent-space normal: R = X, G = Y, B = Z
-    nx = -dx
-    ny = -dy
-    nz = np.ones_like(gray)
-
-    length = np.sqrt(nx**2 + ny**2 + nz**2)
-    nx /= length
-    ny /= length
-    nz /= length
-
-    normal_rgb = np.stack(
-        [
-            ((nx + 1.0) * 0.5 * 255).clip(0, 255).astype(np.uint8),
-            ((ny + 1.0) * 0.5 * 255).clip(0, 255).astype(np.uint8),
-            ((nz + 1.0) * 0.5 * 255).clip(0, 255).astype(np.uint8),
-        ],
-        axis=-1,
-    )
-
-    result = Image.fromarray(normal_rgb, mode="RGB")
-
-    buf = io.BytesIO()
-    result.save(buf, format="PNG")
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="image/png")
+@app.post("/roughness")
+def roughness(image: UploadFile = File(...)):
+    """Roughness of a color texture as an 8-bit gray PNG: white = rough."""
+    return Response(materials.png_gray8(maps_of(image).roughness), media_type="image/png")
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8100)
+    # A server that spends money listens on this machine only
+    uvicorn.run(app, host="127.0.0.1" if backend == "fal" else "0.0.0.0", port=8100)
