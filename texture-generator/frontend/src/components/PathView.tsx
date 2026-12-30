@@ -62,7 +62,8 @@ function sampleDisp(px: DispPixels, u: number, v: number): number {
   const wu = ((u % 1) + 1) % 1;
   const wv = ((v % 1) + 1) % 1;
   const x = Math.min(Math.floor(wu * px.width), px.width - 1);
-  const y = Math.min(Math.floor(wv * px.height), px.height - 1);
+  // Row 0 is the top of the image, v = 0 its bottom, as for the color and normal textures
+  const y = Math.min(Math.floor((1 - wv) * px.height), px.height - 1);
   const idx = (y * px.width + x) * 4;
   // Luminance from RGB
   return (px.data[idx] * 0.299 + px.data[idx + 1] * 0.587 + px.data[idx + 2] * 0.114) / 255;
@@ -73,12 +74,13 @@ function sampleDisp(px: DispPixels, u: number, v: number): number {
 interface TagTextureEntry {
   map: THREE.Texture | null;
   normalMap: THREE.Texture | null;
+  roughnessMap: THREE.Texture | null;
   dispPixels: DispPixels | null;
 }
 
 function useTagTextures(tags: Tag[]): Map<string, TagTextureEntry> {
   const textureKey = tags
-    .map((t) => `${t.id}:${t.textureUrl ?? ''}:${t.displacementUrl ?? ''}:${t.normalUrl ?? ''}`)
+    .map((t) => `${t.id}:${t.textureUrl ?? ''}:${t.displacementUrl ?? ''}:${t.normalUrl ?? ''}:${t.roughnessUrl ?? ''}`)
     .join('|');
 
   const [textures, setTextures] = useState<Map<string, TagTextureEntry>>(
@@ -94,7 +96,7 @@ function useTagTextures(tags: Tag[]): Map<string, TagTextureEntry> {
       const newMap = new Map<string, TagTextureEntry>();
 
       for (const tag of tags) {
-        const entry: TagTextureEntry = { map: null, normalMap: null, dispPixels: null };
+        const entry: TagTextureEntry = { map: null, normalMap: null, roughnessMap: null, dispPixels: null };
         if (tag.textureUrl) {
           const tex = loader.load(tag.textureUrl);
           tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -108,8 +110,15 @@ function useTagTextures(tags: Tag[]): Map<string, TagTextureEntry> {
           entry.normalMap = tex;
           loaded.push(tex);
         }
-        // Load displacement pixel data for CPU-side vertex displacement
-        const dispUrl = tag.displacementUrl || tag.textureUrl;
+        if (tag.roughnessUrl) {
+          const tex = loader.load(tag.roughnessUrl);
+          tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+          entry.roughnessMap = tex;
+          loaded.push(tex);
+        }
+        // Load displacement pixel data for CPU-side vertex displacement.
+        // Without a height map the tube stays smooth: brightness is not height.
+        const dispUrl = tag.displacementUrl;
         if (dispUrl) {
           try {
             entry.dispPixels = await loadImagePixels(dispUrl);
@@ -360,7 +369,8 @@ function PathTube({
           const mat = new THREE.MeshStandardMaterial({
             map: texEntry.map ?? undefined,
             metalness: 0.35,
-            roughness: 0.45,
+            roughness: texEntry.roughnessMap ? 1 : 0.45,
+            roughnessMap: texEntry.roughnessMap,
           });
           if (texEntry.normalMap) {
             mat.normalMap = texEntry.normalMap;

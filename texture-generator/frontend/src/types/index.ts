@@ -35,6 +35,7 @@ export interface Tag {
   textureUrl?: string | null;
   displacementUrl?: string | null;
   normalUrl?: string | null;
+  roughnessUrl?: string | null;
   displacementScale?: number;
   referenceImageUrl?: string | null;
   ipAdapterScale?: number;

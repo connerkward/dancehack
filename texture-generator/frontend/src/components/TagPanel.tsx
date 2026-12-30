@@ -56,7 +56,7 @@ export default function TagPanel({
   const [generating, setGenerating] = useState<string | null>(null);
   const [status, setStatus] = useState<Record<string, GenStatus>>({});
   const [progress, setProgress] = useState<Record<string, number>>({});
-  const [preview, setPreview] = useState<{ tagId: string; url: string; label: string; displacementUrl?: string | null; normalUrl?: string | null } | null>(null);
+  const [preview, setPreview] = useState<{ tagId: string; url: string; label: string; displacementUrl?: string | null; normalUrl?: string | null; roughnessUrl?: string | null } | null>(null);
   const [dispScale, setDispScale] = useState(0.5);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
@@ -157,6 +157,7 @@ export default function TagPanel({
       textureUrl: null,
       displacementUrl: null,
       normalUrl: null,
+      roughnessUrl: null,
       referenceImageUrl: newRefImage,
       ipAdapterScale: newIpScale,
     };
@@ -309,9 +310,27 @@ export default function TagPanel({
           console.warn('Normal map generation failed:', err);
         }
 
+        // Roughness
+        let roughnessUrl: string | null = null;
+        try {
+          const roughForm = new FormData();
+          roughForm.append('image', blob, 'texture.png');
+          const roughRes = await fetch(`${GENERATOR_URL}/roughness`, {
+            method: 'POST',
+            body: roughForm,
+            signal: abort.signal,
+          });
+          if (roughRes.ok) {
+            roughnessUrl = await blobToDataUrl(await roughRes.blob());
+          }
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') throw err;
+          console.warn('Roughness map generation failed:', err);
+        }
+
         onTagsChange((prev) =>
           prev.map((t) =>
-            t.id === tag.id ? { ...t, textureUrl, displacementUrl, normalUrl } : t
+            t.id === tag.id ? { ...t, textureUrl, displacementUrl, normalUrl, roughnessUrl } : t
           )
         );
         setTagStatus(tag.id, { phase: 'done', message: 'Done' });
@@ -420,7 +439,7 @@ export default function TagPanel({
                 backgroundColor: tag.textureUrl ? undefined : tag.color,
                 '--progress': progress[tag.id] ?? 0,
               } as React.CSSProperties}
-              onClick={() => { if (tag.textureUrl) { setPreview({ tagId: tag.id, url: tag.textureUrl, label: tag.label, displacementUrl: tag.displacementUrl, normalUrl: tag.normalUrl }); setDispScale(tag.displacementScale ?? 0.5); } }}
+              onClick={() => { if (tag.textureUrl) { setPreview({ tagId: tag.id, url: tag.textureUrl, label: tag.label, displacementUrl: tag.displacementUrl, normalUrl: tag.normalUrl, roughnessUrl: tag.roughnessUrl }); setDispScale(tag.displacementScale ?? 0.5); } }}
             />
             {tag.displacementUrl && (
               <div
@@ -545,6 +564,7 @@ export default function TagPanel({
                       textureUrl={preview.url}
                       displacementUrl={preview.displacementUrl}
                       normalUrl={preview.normalUrl}
+                      roughnessUrl={preview.roughnessUrl}
                       displacementScale={dispScale}
                     />
                   </Suspense>

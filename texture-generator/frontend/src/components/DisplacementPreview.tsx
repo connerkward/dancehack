@@ -7,11 +7,13 @@ function DisplacedPlane({
   textureUrl,
   displacementUrl,
   normalUrl,
+  roughnessUrl,
   displacementScale,
 }: {
   textureUrl: string;
   displacementUrl: string;
   normalUrl?: string | null;
+  roughnessUrl?: string | null;
   displacementScale: number;
 }) {
   const meshRef = useRef<THREE.Mesh>(null);
@@ -35,6 +37,13 @@ function DisplacedPlane({
     return tex;
   }, [normalUrl]);
 
+  const roughnessMap = useMemo(() => {
+    if (!roughnessUrl) return null;
+    const tex = new THREE.TextureLoader().load(roughnessUrl);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }, [roughnessUrl]);
+
   // Slow auto-rotate
   useFrame((_, delta) => {
     if (meshRef.current) {
@@ -53,7 +62,8 @@ function DisplacedPlane({
         normalMap={normalMap ?? undefined}
         normalScale={new THREE.Vector2(displacementScale * 3, displacementScale * 3)}
         metalness={0.2}
-        roughness={0.6}
+        roughnessMap={roughnessMap ?? undefined}
+        roughness={roughnessMap ? 1 : 0.6}
       />
     </mesh>
   );
@@ -63,11 +73,13 @@ export default function DisplacementPreview({
   textureUrl,
   displacementUrl,
   normalUrl,
+  roughnessUrl,
   displacementScale,
 }: {
   textureUrl: string;
   displacementUrl: string;
   normalUrl?: string | null;
+  roughnessUrl?: string | null;
   displacementScale: number;
 }) {
   return (
@@ -79,6 +91,7 @@ export default function DisplacementPreview({
         textureUrl={textureUrl}
         displacementUrl={displacementUrl}
         normalUrl={normalUrl}
+        roughnessUrl={roughnessUrl}
         displacementScale={displacementScale}
       />
       <OrbitControls makeDefault enablePan={false} />
